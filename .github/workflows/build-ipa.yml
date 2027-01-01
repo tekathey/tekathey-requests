@@ -1,0 +1,38 @@
+name: Build TekatheyRequests IPA (unsigned)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source
+        run: |
+          mkdir -p src && unzip -q tekathey-rn-source.zip -d src && ls src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install JS dependencies
+        working-directory: src
+        run: npm ci
+      - name: Install CocoaPods dependencies
+        working-directory: src/ios
+        run: pod install
+      - name: Build (unsigned)
+        working-directory: src
+        run: |
+          xcodebuild -workspace ios/Tekathey.xcworkspace -scheme Tekathey \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        working-directory: src
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Tekathey.app Payload/
+          zip -r ../TekatheyRequests-v0.1.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TekatheyRequests-ipa
+          path: TekatheyRequests-v0.1.ipa
