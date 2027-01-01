@@ -1,11 +1,20 @@
-name: Build TekatheyRequests IPA (unsigned)
+name: Build Tekathey IPA (unsigned)
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      COCOAPODS_DISABLE_STATS: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Unpack source
@@ -14,25 +23,73 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: src/package-lock.json
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v4
+        with:
+          path: src/node_modules
+          key: ${{ runner.os }}-node-modules-${{ hashFiles('src/package-lock.json') }}
       - name: Install JS dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
         working-directory: src
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Cache Pods
+        id: cache-pods
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/ios/Pods
+            src/ios/Podfile.lock
+            ~/.cocoapods
+          key: ${{ runner.os }}-pods-${{ hashFiles('src/ios/Podfile', 'src/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
       - name: Install CocoaPods dependencies
         working-directory: src/ios
-        run: pod install
+        env:
+          PODS_CACHE_HIT: ${{ steps.cache-pods.outputs.cache-hit }}
+        run: |
+          if [ "$PODS_CACHE_HIT" = "true" ] && [ -f Podfile.lock ] && cmp -s Podfile.lock Pods/Manifest.lock; then
+            pod install --no-repo-update
+          else
+            pod install
+          fi
+      - name: Restore DerivedData
+        uses: actions/cache/restore@v4
+        with:
+          path: src/build
+          key: ${{ runner.os }}-deriveddata-${{ hashFiles('src/ios/Podfile', 'src/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-deriveddata-${{ hashFiles('src/ios/Podfile', 'src/package-lock.json') }}-
+            ${{ runner.os }}-deriveddata-
       - name: Build (unsigned)
         working-directory: src
         run: |
           xcodebuild -workspace ios/Tekathey.xcworkspace -scheme Tekathey \
             -configuration Release -sdk iphoneos -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            -parallelizeTargets -jobs "$(sysctl -n hw.ncpu)" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            ARCHS=arm64 VALID_ARCHS=arm64 \
+            build
       - name: Package IPA
         working-directory: src
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Tekathey.app Payload/
-          zip -r ../Tekathey-v0.6.0.ipa Payload
+          zip -qr -1 ../Tekathey-v0.6.1.ipa Payload
+      - name: Prune DerivedData before caching
+        working-directory: src
+        run: rm -rf build/Build/Products build/Logs; du -sh build || true
+      - name: Save DerivedData
+        uses: actions/cache/save@v4
+        with:
+          path: src/build
+          key: ${{ runner.os }}-deriveddata-${{ hashFiles('src/ios/Podfile', 'src/package-lock.json') }}-${{ github.sha }}
       - uses: actions/upload-artifact@v4
         with:
           name: Tekathey-ipa
-          path: Tekathey-v0.6.0.ipa
+          path: Tekathey-v0.6.1.ipa
+          compression-level: 0
