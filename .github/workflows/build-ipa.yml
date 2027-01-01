@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: build-ipa-${{ github.ref }}
+  group: build-ipa-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:
